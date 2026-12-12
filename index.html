@@ -35,14 +35,19 @@
     .who { font-size:.78rem; color:var(--muted); margin-bottom:4px; }
     .bub { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:12px 14px; line-height:1.65; font-size:.96rem; word-break:break-word; }
     .row.user .bub { background:var(--accent); border-color:transparent; color:#fff; }
-    .tools { display:flex; gap:10px; margin-top:6px; }
+    .attached-img { max-width:240px; max-height:240px; border-radius:10px; margin-top:8px; display:block; border:1px solid rgba(255,255,255,.2); }
+    .tools { display:flex; gap:10px; margin-top:6px; flex-wrap:wrap; }
     .lnkbtn { background:transparent; color:#60a5fa; padding:2px 6px; font-size:.82rem; }
     .codecard { margin-top:10px; background:#060913; border:1px solid #334155; border-radius:10px; overflow:hidden; direction:ltr; text-align:left; }
     .codehead { background:#111827; padding:7px 12px; display:flex; justify-content:space-between; align-items:center; font-size:.8rem; color:#cbd5e1; }
     pre { margin:0; padding:12px; overflow-x:auto; font-size:.86rem; color:#e2e8f0; }
     .piccard { margin-top:10px; background:#0b1224; border:1px solid var(--border); border-radius:12px; padding:10px; text-align:center; }
-    .piccard img.pc { width:100%; max-width:640px; aspect-ratio:16/9; object-fit:cover; border-radius:10px; margin:0 auto 8px; display:block; }
-    .piccard img.mob { width:100%; max-width:280px; aspect-ratio:9/16; object-fit:cover; border-radius:10px; margin:0 auto 8px; display:block; }
+    .piccard img.pc { width:100%; max-width:640px; aspect-ratio:16/9; object-fit:cover; border-radius:10px; margin:0 auto 8px; display:block; background:#111827; }
+    .piccard img.mob { width:100%; max-width:280px; aspect-ratio:9/16; object-fit:cover; border-radius:10px; margin:0 auto 8px; display:block; background:#111827; }
+    .pic-actions { display:flex; gap:8px; justify-content:center; margin-top:8px; flex-wrap:wrap; }
+    #previewBar { display:none; padding:8px 14px; background:#0e1629; border-top:1px solid var(--border); align-items:center; gap:10px; }
+    #previewBar.open { display:flex; }
+    #previewThumb { width:52px; height:52px; object-fit:cover; border-radius:8px; border:1px solid var(--border); }
     .comp { padding:10px 14px; background:#0c1324; border-top:1px solid var(--border); display:flex; gap:8px; align-items:center; }
     #msgInp { flex:1; }
     a { color:#60a5fa; text-decoration:underline; }
@@ -91,9 +96,17 @@
     <div id="status"></div>
     <div id="chat"></div>
 
+    <div id="previewBar">
+      <img id="previewThumb" alt="Selected" />
+      <span id="previewName" style="font-size:.85rem;color:#cbd5e1;flex:1;"></span>
+      <button id="removeImgBtn" type="button" class="sec" style="padding:6px 10px;font-size:.8rem;">ہٹائیں</button>
+    </div>
+
     <div class="comp">
-      <input id="msgInp" type="text" placeholder="یہاں لکھیں..." />
-      <button id="micBtn" type="button" class="sec">🎤</button>
+      <input id="fileInp" type="file" accept="image/*" style="display:none;" />
+      <button id="attachBtn" type="button" class="sec" title="پکچر ایڈ کریں">📎</button>
+      <input id="msgInp" type="text" placeholder="یہاں لکھیں یا پکچر بنائیں..." />
+      <button id="micBtn" type="button" class="sec" title="وائس">🎤</button>
       <button id="sendBtn" type="button">بھیجیں</button>
     </div>
   </div>
@@ -101,8 +114,12 @@
   <script>
     (function () {
       const ram = {};
-      const read = k => { try { return localStorage.getItem(k); } catch { return ram[k] || ""; } };
-      const write = (k, v) => { try { localStorage.setItem(k, v); } catch { ram[k] = v; } };
+      function read(k) {
+        try { return localStorage.getItem(k); } catch (e) { return ram[k] || ""; }
+      }
+      function write(k, v) {
+        try { localStorage.setItem(k, v); } catch (e) { ram[k] = v; }
+      }
 
       let apiKey = read("khan_key") || "";
       let activeTab = "ٹیب 1";
@@ -110,19 +127,32 @@
       let liveMode = false;
       let rec = null;
       let stTimer = null;
+      let pendingImage = null;
 
       function status(msg) {
-        const el = document.getElementById("status");
-        if (stTimer) clearTimeout(stTimer);
-        if (!msg) { el.style.display = "none"; el.textContent = ""; return; }
-        el.textContent = msg;
-        el.style.display = "block";
-        stTimer = setTimeout(() => { el.style.display = "none"; }, 3500);
+        try {
+          const el = document.getElementById("status");
+          if (!el) return;
+          if (stTimer) clearTimeout(stTimer);
+          if (!msg) { el.style.display = "none"; el.textContent = ""; return; }
+          el.textContent = msg;
+          el.style.display = "block";
+          stTimer = setTimeout(function () { el.style.display = "none"; }, 3500);
+        } catch (e) {}
+      }
+
+      function simpleHash(str) {
+        let h = 0;
+        const s = String(str || "");
+        for (let i = 0; i < s.length; i++) {
+          h = ((h << 5) - h) + s.charCodeAt(i);
+          h |= 0;
+        }
+        return "k_" + Math.abs(h).toString(36);
       }
 
       function bucket() {
-        if (!apiKey) return "guest";
-        return "k_" + btoa(unescape(encodeURIComponent(apiKey))).replace(/[^a-zA-Z0-9]/g, "").slice(0, 18);
+        return apiKey ? simpleHash(apiKey) : "guest";
       }
 
       function loadData() {
@@ -135,125 +165,341 @@
               activeTab = p.activeTab && tabsMap[p.activeTab] ? p.activeTab : Object.keys(tabsMap)[0];
               return;
             }
-          } catch {}
+          } catch (e) {}
         }
         tabsMap = { "ٹیب 1": [] };
         activeTab = "ٹیب 1";
       }
 
       function saveData() {
-        write("khan_db_" + bucket(), JSON.stringify({ activeTab, tabs: tabsMap }));
+        try {
+          const safeTabs = {};
+          Object.keys(tabsMap).forEach(function (k) {
+            safeTabs[k] = (tabsMap[k] || []).map(function (item) {
+              return {
+                who: item.who,
+                text: item.text,
+                image: item.image && item.image.length < 350000 ? item.image : ""
+              };
+            });
+          });
+          write("khan_db_" + bucket(), JSON.stringify({ activeTab: activeTab, tabs: safeTabs }));
+        } catch (e) {}
       }
 
-      document.getElementById("goBtn").onclick = () => { document.getElementById("splash").style.display = "none"; };
-      document.getElementById("keyBtn").onclick = () => {
-        document.getElementById("apiBox").classList.toggle("open");
-        document.getElementById("apiInp").value = apiKey;
-      };
-      document.getElementById("closeKeyBtn").onclick = () => document.getElementById("apiBox").classList.remove("open");
-      document.getElementById("saveKeyBtn").onclick = () => {
-        apiKey = document.getElementById("apiInp").value.trim();
+      function bindClick(id, fn) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.onclick = function (ev) {
+            try { return fn.call(this, ev); } catch (e) { status("مسئلہ آیا: " + e.message); }
+          };
+        }
+      }
+
+      bindClick("goBtn", function () {
+        const sp = document.getElementById("splash");
+        if (sp) sp.style.display = "none";
+      });
+
+      bindClick("keyBtn", function () {
+        const box = document.getElementById("apiBox");
+        const inp = document.getElementById("apiInp");
+        if (box) box.classList.toggle("open");
+        if (inp) inp.value = apiKey;
+      });
+
+      bindClick("closeKeyBtn", function () {
+        const box = document.getElementById("apiBox");
+        if (box) box.classList.remove("open");
+      });
+
+      bindClick("saveKeyBtn", function () {
+        const inp = document.getElementById("apiInp");
+        const box = document.getElementById("apiBox");
+        apiKey = inp ? inp.value.trim() : "";
         write("khan_key", apiKey);
-        document.getElementById("apiBox").classList.remove("open");
-        loadData(); saveData(); renderTabs(); renderChat();
+        if (box) box.classList.remove("open");
+        loadData();
+        saveData();
+        renderTabs();
+        renderChat();
         status("محفوظ ہو گیا۔");
-      };
-      document.getElementById("clrBtn").onclick = () => { tabsMap[activeTab] = []; saveData(); renderChat(); };
+      });
+
+      bindClick("clrBtn", function () {
+        tabsMap[activeTab] = [];
+        saveData();
+        renderChat();
+        status("صاف ہو گیا۔");
+      });
+
+      const fileInp = document.getElementById("fileInp");
+      bindClick("attachBtn", function () {
+        if (!fileInp) {
+          status("فائل بٹن دستیاب نہیں۔");
+          return;
+        }
+        try {
+          fileInp.click();
+        } catch (e) {
+          status("اس ویو میں پکچر سلیکٹ کرنا ممکن نہیں۔");
+        }
+      });
+
+      if (fileInp) {
+        fileInp.onchange = function () {
+          try {
+            const f = fileInp.files && fileInp.files[0];
+            if (!f) return;
+            const r = new FileReader();
+            r.onload = function () {
+              const d = String(r.result || "");
+              const b64 = d.split(",")[1] || "";
+              pendingImage = {
+                dataUrl: d,
+                base64: b64,
+                mimeType: f.type || "image/jpeg",
+                name: f.name || "image"
+              };
+              const thumb = document.getElementById("previewThumb");
+              const pname = document.getElementById("previewName");
+              const pbar = document.getElementById("previewBar");
+              if (thumb) thumb.src = d;
+              if (pname) pname.textContent = pendingImage.name;
+              if (pbar) pbar.classList.add("open");
+            };
+            r.readAsDataURL(f);
+            fileInp.value = "";
+          } catch (e) {
+            status("تصویر لوڈ نہیں ہو سکی۔");
+          }
+        };
+      }
+
+      bindClick("removeImgBtn", function () {
+        pendingImage = null;
+        const pbar = document.getElementById("previewBar");
+        const thumb = document.getElementById("previewThumb");
+        const pname = document.getElementById("previewName");
+        if (pbar) pbar.classList.remove("open");
+        if (thumb) thumb.src = "";
+        if (pname) pname.textContent = "";
+      });
 
       function renderTabs() {
         const box = document.getElementById("tabs");
+        if (!box) return;
         box.innerHTML = "";
-        Object.keys(tabsMap).forEach(name => {
+        Object.keys(tabsMap).forEach(function (name) {
           const b = document.createElement("button");
           b.type = "button";
           b.className = "tab" + (name === activeTab ? " active" : "");
           b.textContent = name;
-          b.onclick = () => { activeTab = name; saveData(); renderTabs(); renderChat(); };
+          b.onclick = function () {
+            activeTab = name;
+            saveData();
+            renderTabs();
+            renderChat();
+          };
           box.appendChild(b);
         });
+
         const add = document.createElement("button");
         add.type = "button";
         add.className = "tab";
         add.textContent = "+ نیا ٹیب";
-        add.onclick = () => {
+        add.onclick = function () {
           const n = "ٹیب " + (Object.keys(tabsMap).length + 1);
-          tabsMap[n] = []; activeTab = n; saveData(); renderTabs(); renderChat();
+          tabsMap[n] = [];
+          activeTab = n;
+          saveData();
+          renderTabs();
+          renderChat();
         };
         box.appendChild(add);
       }
 
-      const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      function esc(s) {
+        return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
 
       function imgRatio(q) {
-        const s = document.getElementById("picSel").value;
+        const sel = document.getElementById("picSel");
+        const s = sel ? sel.value : "auto";
         if (s === "mob" || s === "pc") return s;
-        const l = q.toLowerCase();
+        const l = String(q || "").toLowerCase();
         if (l.includes("pc") || l.includes("پی سی") || l.includes("desktop")) return "pc";
         return window.innerWidth < 700 ? "mob" : "pc";
       }
 
+      function genImgUrl(desc, r) {
+        const w = r === "mob" ? 720 : 1280;
+        const h = r === "mob" ? 1280 : 720;
+        return "https://image.pollinations.ai/prompt/" + encodeURIComponent(desc + ", high detail, Khan AI") + "?width=" + w + "&height=" + h + "&nologo=true";
+      }
+
+      function fbSvg(desc, r) {
+        const w = r === "mob" ? 450 : 800;
+        const ht = r === "mob" ? 800 : 450;
+        const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + ht + '">' +
+            '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1d4ed8"/><stop offset="100%" stop-color="#7c3aed"/></linearGradient></defs>' +
+            '<rect width="' + w + '" height="' + ht + '" rx="20" fill="url(#g)"/>' +
+            '<text x="' + (w / 2) + '" y="' + (ht / 2 - 14) + '" fill="#fff" font-size="30" font-family="sans-serif" text-anchor="middle" font-weight="bold">Khan AI</text>' +
+            '<text x="' + (w / 2) + '" y="' + (ht / 2 + 24) + '" fill="#e2e8f0" font-size="18" font-family="sans-serif" text-anchor="middle">' + esc(desc).slice(0, 48) + '</text>' +
+          '</svg>';
+        return "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg);
+      }
+
       function fmt(raw) {
         let h = esc(raw);
-        h = h.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+        h = h.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, function (_, lang, code) {
           const c = code.trim();
-          return `<div class="codecard"><div class="codehead"><span>${lang || "سکرپٹ"}</span><button type="button" class="cp" data-c="${encodeURIComponent(c)}">کاپی کریں</button></div><pre><code>${c}</code></pre></div>`;
+          return (
+            '<div class="codecard">' +
+              '<div class="codehead"><span>' + (lang || "سکرپٹ") + '</span><button type="button" class="cp" data-c="' + encodeURIComponent(c) + '">کاپی کریں</button></div>' +
+              '<pre><code>' + c + '</code></pre>' +
+            '</div>'
+          );
         });
-        h = h.replace(/\[IMAGE:\s*(.+?)\]/g, (_, d) => {
+
+        h = h.replace(/\[IMAGE:\s*(.+?)\]/g, function (_, d) {
           const r = imgRatio(d);
-          const w = r === "mob" ? 450 : 800, ht = r === "mob" ? 800 : 450;
-          const svg = "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${ht}"><rect width="${w}" height="${ht}" rx="20" fill="#1d4ed8"/><text x="${w/2}" y="${ht/2}" fill="#fff" font-size="28" font-family="sans-serif" text-anchor="middle">${d.slice(0,45)}</text></svg>`);
-          return `<div class="piccard"><img class="${r}" src="${svg}" alt="Khan AI"/><div>${d}</div></div>`;
+          const u = genImgUrl(d, r);
+          const fb = fbSvg(d, r);
+          return (
+            '<div class="piccard">' +
+              '<img class="' + r + '" src="' + u + '" data-fb="' + encodeURIComponent(fb) + '" alt="' + esc(d) + '" onerror="if(!this.dataset.done){this.dataset.done=\'1\';this.src=decodeURIComponent(this.dataset.fb);}" />' +
+              '<div>' + esc(d) + '</div>' +
+              '<div class="pic-actions"><a href="' + u + '" target="_blank" rel="noopener noreferrer">بڑی تصویر کھولیں</a></div>' +
+            '</div>'
+          );
         });
+
         h = h.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
         return h.replace(/\n/g, "<br>");
       }
 
-      function stopSpeak() { if ("speechSynthesis" in window) { try { speechSynthesis.cancel(); } catch {} } }
+      function copyFallback(text) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(function () {});
+          }
+        } catch (e) {}
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch (e) {}
+      }
+
+      function stopSpeak() {
+        try {
+          if ("speechSynthesis" in window) speechSynthesis.cancel();
+        } catch (e) {}
+      }
 
       function speak(txt, done) {
-        if (!("speechSynthesis" in window)) { if (done) done(); return; }
+        if (!("speechSynthesis" in window)) {
+          if (done) done();
+          return;
+        }
         try {
           stopSpeak();
-          const clean = txt.replace(/```[\s\S]*?```/g, "").replace(/\[IMAGE:[\s\S]*?\]/g, "").replace(/https?:\/\/\S+/g, "").trim();
-          if (!clean) { if (done) done(); return; }
+          const clean = String(txt || "")
+            .replace(/```[\s\S]*?```/g, "")
+            .replace(/\[IMAGE:[\s\S]*?\]/g, "")
+            .replace(/https?:\/\/\S+/g, "")
+            .trim();
+          if (!clean) {
+            if (done) done();
+            return;
+          }
           const u = new SpeechSynthesisUtterance(clean);
           const vs = speechSynthesis.getVoices() || [];
-          const uv = vs.find(v => (v.lang || "").toLowerCase().startsWith("ur")) || vs.find(v => (v.lang || "").toLowerCase().startsWith("hi"));
+          const uv =
+            vs.find(function (v) { return (v.lang || "").toLowerCase().startsWith("ur"); }) ||
+            vs.find(function (v) { return (v.lang || "").toLowerCase().startsWith("hi"); });
           if (uv) u.voice = uv;
           u.lang = uv ? uv.lang : "ur-PK";
-          u.rate = 0.95; u.pitch = 1.0;
-          u.onend = () => { if (done) done(); };
-          u.onerror = () => { if (done) done(); };
+          u.rate = 0.95;
+          u.pitch = 1.0;
+          u.onend = function () { if (done) done(); };
+          u.onerror = function () { if (done) done(); };
           speechSynthesis.speak(u);
-        } catch { if (done) done(); }
+        } catch (e) {
+          if (done) done();
+        }
       }
 
       function renderChat() {
         const box = document.getElementById("chat");
+        if (!box) return;
         box.innerHTML = "";
         const list = tabsMap[activeTab] || [];
-        list.forEach((m, i) => {
+
+        list.forEach(function (m, i) {
           const d = document.createElement("div");
           d.className = "row " + (m.who === "آپ" ? "user" : "ai");
-          const tools = m.who !== "آپ" ? `<div class="tools"><button type="button" class="lnkbtn spk" data-i="${i}">🔊 سنیں</button><button type="button" class="lnkbtn stp">⏹ روکیں</button></div>` : "";
-          d.innerHTML = `<div class="who">${m.who}</div><div class="bub">${fmt(m.text)}</div>${tools}`;
+          const att = m.image ? '<img class="attached-img" src="' + m.image + '" alt="Attached"/>' : "";
+          const tools = m.who !== "آپ"
+            ? '<div class="tools"><button type="button" class="lnkbtn spk" data-i="' + i + '">🔊 سنیں</button><button type="button" class="lnkbtn stp">⏹ روکیں</button></div>'
+            : "";
+          d.innerHTML = '<div class="who">' + esc(m.who) + '</div><div class="bub">' + fmt(m.text) + att + '</div>' + tools;
           box.appendChild(d);
         });
-        box.querySelectorAll(".cp").forEach(b => b.onclick = () => {
-          const t = decodeURIComponent(b.getAttribute("data-c"));
-          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).catch(() => {});
-          status("کاپی ہو گیا۔");
+
+        box.querySelectorAll(".cp").forEach(function (b) {
+          b.onclick = function () {
+            const t = decodeURIComponent(b.getAttribute("data-c") || "");
+            copyFallback(t);
+            status("کاپی ہو گیا۔");
+          };
         });
-        box.querySelectorAll(".spk").forEach(b => b.onclick = () => { const m = list[+b.getAttribute("data-i")]; if (m) speak(m.text); });
-        box.querySelectorAll(".stp").forEach(b => b.onclick = stopSpeak);
+
+        box.querySelectorAll(".spk").forEach(function (b) {
+          b.onclick = function () {
+            const m = list[Number(b.getAttribute("data-i"))];
+            if (m) speak(m.text);
+          };
+        });
+
+        box.querySelectorAll(".stp").forEach(function (b) {
+          b.onclick = stopSpeak;
+        });
+
         box.scrollTop = box.scrollHeight;
       }
 
-      const sysPrompt = "You are Khan AI, created by خان (Khan AI). If asked who created or made you, answer خان (Khan AI). Reply in natural everyday Urdu (or user's language). For Islam, Quran, or religious topics, share only authentic verified facts. Put scripts in ``` ``` and images as [IMAGE: description].";
+      const sysPrompt =
+        "You are Khan AI, created by خان (Khan AI). If asked who created or made you, answer خان (Khan AI). " +
+        "Reply in natural everyday Urdu (or user's language). For Islam, Quran, or religious topics, share only authentic verified facts. " +
+        "Put scripts in ``` ``` and when asked to create/generate a picture or image, include [IMAGE: clear English description].";
 
-      async function ask(q, model) {
-        const l = q.toLowerCase();
-        if (q.includes("کریٹر") || q.includes("بنانے والا") || l.includes("creator") || l.includes("who made")) return "میرے کریٹر خان (Khan AI) ہیں۔";
+      function wantsPic(q) {
+        const l = String(q || "").toLowerCase();
+        return (
+          q.includes("پکچر") ||
+          q.includes("تصویر") ||
+          q.includes("فوٹو") ||
+          l.includes("image") ||
+          l.includes("picture") ||
+          l.includes("photo") ||
+          l.includes("draw")
+        );
+      }
+
+      async function ask(q, model, imgObj) {
+        const l = String(q || "").toLowerCase();
+        if (q.includes("کریٹر") || q.includes("بنانے والا") || l.includes("creator") || l.includes("who made")) {
+          return "میرے کریٹر خان (Khan AI) ہیں۔";
+        }
+
         if (apiKey) {
           try {
             const gem = apiKey.startsWith("AIzaSy");
@@ -262,62 +508,165 @@
               : "https://openrouter.ai/api/v1/chat/completions";
             const hdr = { "Content-Type": "application/json" };
             if (!gem) hdr.Authorization = "Bearer " + apiKey;
-            const body = gem
-              ? { contents: [{ parts: [{ text: sysPrompt + "\n\nUser: " + q }] }] }
-              : { model, messages: [{ role: "system", content: sysPrompt }, { role: "user", content: q }] };
+
+            let body;
+            if (gem) {
+              const parts = [{ text: sysPrompt + "\n\nUser: " + (q || "اس تصویر کے بارے میں بتائیں۔") }];
+              if (imgObj && imgObj.base64) {
+                parts.push({ inline_data: { mime_type: imgObj.mimeType, data: imgObj.base64 } });
+              }
+              body = { contents: [{ parts: parts }] };
+            } else {
+              const uc = imgObj && imgObj.dataUrl
+                ? [
+                    { type: "text", text: q || "اس تصویر کے بارے میں بتائیں۔" },
+                    { type: "image_url", image_url: { url: imgObj.dataUrl } }
+                  ]
+                : (q || "اس تصویر کے بارے میں بتائیں۔");
+              body = {
+                model: model,
+                messages: [
+                  { role: "system", content: sysPrompt },
+                  { role: "user", content: uc }
+                ]
+              };
+            }
+
             const r = await fetch(url, { method: "POST", headers: hdr, body: JSON.stringify(body) });
             const j = await r.json();
-            const ans = gem ? j?.candidates?.[0]?.content?.parts?.[0]?.text : j?.choices?.[0]?.message?.content;
-            if (ans) return ans;
-            if (j?.error?.message) return j.error.message;
-          } catch (e) { return e.message; }
+            const ans = gem
+              ? (j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts && j.candidates[0].content.parts[0] && j.candidates[0].content.parts[0].text)
+              : (j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content);
+
+            if (ans) {
+              if (wantsPic(q) && !ans.includes("[IMAGE:")) return ans + "\n[IMAGE: " + q + "]";
+              return ans;
+            }
+            if (j && j.error && j.error.message) return j.error.message;
+          } catch (e) {
+            return e.message || "کنکشن ایرر";
+          }
         }
-        if (q.includes("پکچر") || q.includes("تصویر") || l.includes("image")) return "[IMAGE: " + q + "]";
-        if (q.includes("سکرپٹ") || q.includes("کوڈ") || l.includes("script") || l.includes("html")) return "```html\n<!DOCTYPE html>\n<html>\n<body>\n  <h1>Khan AI</h1>\n</body>\n</html>\n```";
+
+        if (wantsPic(q)) return "[IMAGE: " + (q || "Khan AI artwork") + "]";
+        if (q.includes("سکرپٹ") || q.includes("کوڈ") || l.includes("script") || l.includes("html")) {
+          return "```html\n<!DOCTYPE html>\n<html>\n<body>\n  <h1>Khan AI</h1>\n</body>\n</html>\n```";
+        }
+        if (imgObj) return "آپ نے تصویر ایڈ کی ہے: " + imgObj.name;
         return "API Key شامل کرنے کے بعد لائیو جواب آئے گا۔";
       }
 
       async function send() {
         const inp = document.getElementById("msgInp");
-        const q = inp.value.trim();
-        if (!q) return;
-        inp.value = "";
-        if (rec && liveMode) { try { rec.stop(); } catch {} }
-        tabsMap[activeTab].push({ who: "آپ", text: q });
-        saveData(); renderChat();
-        const ans = await ask(q, document.getElementById("modelSel").value);
+        const q = inp ? inp.value.trim() : "";
+        if (!q && !pendingImage) return;
+
+        const imgToSend = pendingImage;
+        if (inp) inp.value = "";
+        pendingImage = null;
+
+        const pbar = document.getElementById("previewBar");
+        const thumb = document.getElementById("previewThumb");
+        const pname = document.getElementById("previewName");
+        if (pbar) pbar.classList.remove("open");
+        if (thumb) thumb.src = "";
+        if (pname) pname.textContent = "";
+
+        if (rec && liveMode) {
+          try { rec.stop(); } catch (e) {}
+        }
+
+        if (!tabsMap[activeTab]) tabsMap[activeTab] = [];
+        tabsMap[activeTab].push({ who: "آپ", text: q || "تصویر بھیجی گئی", image: imgToSend ? imgToSend.dataUrl : "" });
+        saveData();
+        renderChat();
+
+        const sel = document.getElementById("modelSel");
+        const model = sel ? sel.value : "openrouter/auto";
+        const ans = await ask(q, model, imgToSend);
+
         tabsMap[activeTab].push({ who: "Khan AI", text: ans });
-        saveData(); renderChat();
-        speak(ans, () => { if (liveMode) startMic(); });
+        saveData();
+        renderChat();
+        speak(ans, function () {
+          if (liveMode) startMic();
+        });
       }
 
-      document.getElementById("sendBtn").onclick = send;
-      document.getElementById("msgInp").onkeydown = e => { if (e.key === "Enter") send(); };
+      bindClick("sendBtn", send);
+
+      const msgInp = document.getElementById("msgInp");
+      if (msgInp) {
+        msgInp.onkeydown = function (e) {
+          if (e.key === "Enter") send();
+        };
+      }
 
       function makeRec() {
-        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!SR) return null;
-        const r = new SR();
-        r.lang = "ur-PK"; r.interimResults = false; r.continuous = false;
-        r.onresult = e => { document.getElementById("msgInp").value = e.results[0][0].transcript; send(); };
-        r.onerror = () => { if (liveMode) setTimeout(startMic, 600); };
-        r.onend = () => { if (liveMode && !("speechSynthesis" in window && speechSynthesis.speaking)) setTimeout(startMic, 400); };
-        return r;
+        try {
+          const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+          if (!SR) return null;
+          const r = new SR();
+          r.lang = "ur-PK";
+          r.interimResults = false;
+          r.continuous = false;
+          r.onresult = function (e) {
+            const spoken = e.results && e.results[0] && e.results[0][0] ? e.results[0][0].transcript : "";
+            if (msgInp) msgInp.value = spoken;
+            send();
+          };
+          r.onerror = function () {
+            if (liveMode) setTimeout(startMic, 600);
+          };
+          r.onend = function () {
+            if (liveMode && !("speechSynthesis" in window && speechSynthesis.speaking)) {
+              setTimeout(startMic, 400);
+            }
+          };
+          return r;
+        } catch (e) {
+          return null;
+        }
       }
+
       rec = makeRec();
 
-      function startMic() { if (!rec) rec = makeRec(); if (rec) { try { rec.start(); } catch {} } }
-      document.getElementById("micBtn").onclick = () => { stopSpeak(); startMic(); };
-      document.getElementById("liveBtn").onclick = function () {
+      function startMic() {
+        if (!rec) rec = makeRec();
+        if (!rec) {
+          status("اس ویو میں مائیک دستیاب نہیں۔");
+          return;
+        }
+        try {
+          rec.start();
+        } catch (e) {
+          status("مائیک شروع نہیں ہو سکا۔");
+        }
+      }
+
+      bindClick("micBtn", function () {
+        stopSpeak();
+        startMic();
+      });
+
+      bindClick("liveBtn", function () {
         liveMode = !liveMode;
         this.className = liveMode ? "live" : "sec";
         this.textContent = liveMode ? "🟢 لائیو وائس آن" : "🎤 لائیو وائس چیٹ";
-        if (liveMode) startMic(); else { stopSpeak(); if (rec) { try { rec.stop(); } catch {} } }
-      };
+        if (liveMode) {
+          startMic();
+        } else {
+          stopSpeak();
+          if (rec) {
+            try { rec.stop(); } catch (e) {}
+          }
+        }
+      });
 
-      loadData(); renderTabs(); renderChat();
+      loadData();
+      renderTabs();
+      renderChat();
     })();
   </script>
 </body>
-  </html>
-    
+</html>
